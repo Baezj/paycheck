@@ -226,6 +226,7 @@
     .smallbtn, .chip, .confirmbtn, .tab, .segbtn, .bar, .day, .b-fab, .b-paneltog{ transition:none; }
     .confirmbody, .b-qpayask, .day.b-justpaid{ animation:none; }
   }
+  .pausedbox{ margin-top:10px; padding:10px 12px; border:1px dashed var(--orange); border-radius:12px; }
   .claimrow{ transition:border-color .2s, box-shadow .2s; }
   .claimrow.active{ border-color:var(--red); border-left:4px solid var(--red); }
   .claimrow.active label{ color:var(--red); font-weight:700; }
@@ -654,11 +655,13 @@ function calcPayRaw(hoursArr, s, extraOT){
   const hrs = reg + ot + dt;
   const regPay = reg*s.baseRate, otPay = ot*s.otRate, dtPay = dt*(s.sundayRate || s.baseRate*2);
   const gross = regPay + otPay + dtPay;
-  const fwh = calcFWH(gross), socSec = gross*.062, medicare = gross*.0145;
+  const fwhNormal = calcFWH(gross);
+  const fwh = s.noFWH ? Math.min(fwhNormal, 0.5) : fwhNormal; // paused: payroll still takes ~50¢; remember what would have been
+  const socSec = gross*.062, medicare = gross*.0145;
   const maSwh = Math.max(0, gross*.05 - 1.92), mapfl = gross*.0046;
   const dues = hrs*s.duesPerHr, lpl = hrs*s.lplPerHr;
   const net = gross - fwh - socSec - medicare - maSwh - mapfl - dues - lpl;
-  return {reg, ot, dt, regPay, otPay, dtPay, gross, fwh, socSec, medicare, maSwh, mapfl, dues, lpl, net, deducted: gross-net};
+  return {reg, ot, dt, regPay, otPay, dtPay, gross, fwh, fwhNormal, fwhPaused: !!s.noFWH, socSec, medicare, maSwh, mapfl, dues, lpl, net, deducted: gross-net};
 }
 // Auto-calibration offset: avg (raw est net − actual net) across verified weeks where gross matched
 function calibration(){
@@ -666,6 +669,7 @@ function calibration(){
   for (const [,v] of Object.entries(state.weeks).sort((a,b)=>a[0]<b[0]?-1:1)){
     if (!v.actual || !(v.actual.net>0)) continue;
     if (v.actual.skip) continue; // marked unusual (makeup pay, bonus) — don't learn from it
+    if (v.noFWH) continue; // withholding paused that week: nothing to calibrate FWH against
     const th = (v.hours||[]).reduce((a,b)=>a+b,0);
     if (th<=0) continue;
     const raw = calcPayRaw(v.hours||[], ratesForW(v), v.makeupOT||0);
@@ -687,13 +691,32 @@ function calibration(){
   return { offset: Math.max(-25, Math.min(25, offset)), count , avgAbsRaw, avgAbsTuned, lastErr, allWhole };
 }
 // Calibrated calc — what we display for estimates
+// While federal withholding is paused: what this week keeps that would normally be held,
+// and the running total across every paused week — the number to set aside.
+function pausedTotals(){
+  let weeks = 0, extra = 0;
+  for (const [k,v] of Object.entries(state.weeks)){
+    if (!v.noFWH) continue;
+    const th = (v.hours||[]).reduce((a,b)=>a+b,0); if (th<=0) continue;
+    const r = calcPayRaw(v.hours||[], ratesForW(v), v.makeupOT||0);
+    weeks++; extra += r.fwhNormal - r.fwh;
+  }
+  return { weeks, extra };
+}
+function pausedPanelHtml(p){
+  const t = pausedTotals();
+  return '<div class="pausedbox">'
+    + '<div class="eyebrow" style="margin-bottom:6px">\u23F8 Withholding paused</div>'
+    + '<div class="bd-line"><span>Kept this week (normally withheld)</span><span class="warn"><b>+$'+money(p.fwhNormal - p.fwh)+'</b></span></div>'
+    + '<div class="bd-line"><span>Kept so far \u00B7 '+t.weeks+' week'+(t.weeks===1?'':'s')+'</span><span class="warn"><b>$'+money(t.extra)+'</b></span></div>'
+    + '<div class="dimtext" style="margin-top:6px">Federal tax that isn\u2019t being taken out now shows up in April instead. Setting this much aside keeps that a non-event.</div>'
+    + '</div>';
+}
 function calcPay(hoursArr, s, extraOT){
   const p = calcPayRaw(hoursArr, s, extraOT);
   if (p.gross <= 0) return p; // nothing worked = nothing to calibrate
   const c = calibration();
-  p.fwh += c.offset;
-  p.net -= c.offset;
-  p.deducted += c.offset;
+  if (!s.noFWH){ p.fwh += c.offset; p.net -= c.offset; p.deducted += c.offset; } // the offset is an FWH correction
   if (state.settings.roundNet){
     // payroll pays whole dollars — five verified checks proved it
     const r = Math.round(p.net);
@@ -705,6 +728,7 @@ function calcPay(hoursArr, s, extraOT){
 function ratesForW(week){
   const base = (week && week.rates) ? { ...DEFAULTS, ...week.rates } : { ...state.settings };
   base.credits = (week && week.credit) || null; // per-day OT break credits (clock entry)
+  base.noFWH = (week && week.noFWH !== undefined) ? !!week.noFWH : !!state.settings.noFWH; // per-week: paused checks stay paused in history
   return base;
 }
 // Which schedule shape a weekday has (Friday can differ)
@@ -813,6 +837,7 @@ function touchWeek(){
   const w = state.weeks[k] || { hours:[0,0,0,0,0,0,0], notes:['','','','','','',''] };
   if (!w.notes) w.notes=['','','','','','',''];
   if (!w.rates){ const { schedule, ...rest } = state.settings; w.rates = rest; }
+  if (!('noFWH' in w) && state.settings.noFWH) w.noFWH = true; // stamp once: paid with withholding paused (explicit false sticks)
   state.weeks[k] = w;
   return w;
 }
@@ -1030,7 +1055,7 @@ function renderWeek(){
     ...(p.ot>0 ? [['Overtime '+p.ot+' \u00D7 $'+s.otRate+((week&&week.makeupOT)>0?' (incl. '+week.makeupOT+' claimed)':''), p.otPay, 'ot']] : []),
     ...(p.dt>0 ? [['Sunday 2x '+p.dt+' \u00D7 $'+(s.sundayRate||s.baseRate*2), p.dtPay, 'ot']] : []),
     ['Gross pay', p.gross, 'strong'],
-    ['Federal tax', -p.fwh, ''],
+    ...(p.fwhPaused ? [['Federal tax \u2014 paused', -p.fwh, 'ot']] : [['Federal tax', -p.fwh, '']]),
     ['Social Security', -p.socSec, ''],
     ['Medicare', -p.medicare, ''],
     ['MA state tax', -p.maSwh, ''],
@@ -1041,7 +1066,7 @@ function renderWeek(){
   ];
   bd.innerHTML = lines.map(([l,a,cls]) =>
     '<div class="bd-line '+cls+'"><span>'+l+'</span><span>'+(a<0?'\u2212':'')+'$'+money(Math.abs(a))+'</span></div>'
-  ).join('');
+  ).join('') + (p.fwhPaused ? pausedPanelHtml(p) : '');
   bd.classList.toggle('hidden', !showBd);
   document.getElementById('bdChevron').innerHTML = showBd ? '&#9652;' : '&#9662;';
 
@@ -1313,7 +1338,7 @@ function qcNetFor(reg, ot, dt){
   const hrs = reg+ot+dt;
   const gross = reg*s.baseRate + ot*s.otRate + dt*(s.sundayRate||s.baseRate*2);
   const c = calibration();
-  const fwh = calcFWH(gross) + c.offset;
+  const fwh = s.noFWH ? Math.min(calcFWH(gross), 0.5) : calcFWH(gross) + c.offset;
   let net = gross - fwh - gross*.062 - gross*.0145 - Math.max(0,gross*.05-1.92) - gross*.0046 - hrs*s.duesPerHr - hrs*s.lplPerHr;
   if (state.settings.roundNet) net = Math.round(net);
   return { gross, net, hrs };
@@ -1384,7 +1409,10 @@ function renderSettings(){
     + '<input id="set-'+k+'" type="number" inputmode="decimal" step="0.001" value="'+state.settings[k]+'" data-key="'+k+'"></div>'
   ).join('')
     + '<div class="setrow"><label for="set-roundNet">Employer rounds net to nearest $1</label>'
-    + '<input id="set-roundNet" type="checkbox" style="width:22px; height:22px; accent-color:var(--orange)"'+(state.settings.roundNet?' checked':'')+' data-boolkey="roundNet"></div>';
+    + '<input id="set-roundNet" type="checkbox" style="width:22px; height:22px; accent-color:var(--orange)"'+(state.settings.roundNet?' checked':'')+' data-boolkey="roundNet"></div>'
+    + '<div class="setrow"><label for="set-noFWH">\u23F8 Federal withholding paused</label>'
+    + '<input id="set-noFWH" type="checkbox" style="width:22px; height:22px; accent-color:var(--orange)"'+(state.settings.noFWH?' checked':'')+' data-boolkey="noFWH"></div>'
+    + (state.settings.noFWH ? '<div class="dimtext" style="margin:-4px 2px 10px">Estimates skip federal tax while this is on. Weeks logged during the pause stay marked after you turn it off. Tap the take-home number to see what\u2019s being kept.</div>' : '');
 
   const c = calibration();
   if (c.count>0){
@@ -1774,7 +1802,7 @@ document.addEventListener('change', (e)=>{
     if (v>0) w2.makeupOT = v; else delete w2.makeupOT;
     save(); renderWeek(); return;
   }
-  if (el.dataset && el.dataset.boolkey){ state.settings[el.dataset.boolkey] = el.checked; save(); renderWeek(); renderSettings(); return; }
+  if (el.dataset && el.dataset.boolkey){ state.settings[el.dataset.boolkey] = el.checked; if (el.dataset.boolkey==='noFWH'){ const cw = touchWeek(); cw.noFWH = el.checked; } save(); renderWeek(); renderSettings(); return; }
   if (el.dataset && el.dataset.clk){
     const [which, i] = el.dataset.clk.split(':'); const dr = clockDraft(+i);
     if (el.value) dr[which] = el.value;
