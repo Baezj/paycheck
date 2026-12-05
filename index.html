@@ -728,7 +728,7 @@ function calcPay(hoursArr, s, extraOT){
 function ratesForW(week){
   const base = (week && week.rates) ? { ...DEFAULTS, ...week.rates } : { ...state.settings };
   base.credits = (week && week.credit) || null; // per-day OT break credits (clock entry)
-  base.noFWH = (week && week.noFWH !== undefined) ? !!week.noFWH : !!state.settings.noFWH; // per-week: paused checks stay paused in history
+  base.noFWH = week ? !!week.noFWH : !!state.settings.noFWH; // a saved week without a stamp was paid normally; only a brand-new week inherits the switch
   return base;
 }
 // Which schedule shape a weekday has (Friday can differ)
@@ -1090,6 +1090,7 @@ function renderWeek(){
         + (a.skip ? '<div class="dimtext">Marked unusual \u2014 excluded from calibration</div>'
           : !grossOk ? '<div class="warn">\u26A0 Gross doesn\u2019t match (est $'+money(rawP.gross)+' vs $'+money(a.gross)+') \u2014 check your hours. This week is excluded from calibration.</div>'
           : (!(a.gross>0) && Math.abs(rawP.net - a.net) > 10) ? '<div class="warn">\u26A0 Big gap \u2014 auto-excluded from calibration (usually means payroll paid different hours than you logged). If your hours ARE right, enter the gross from the stub to verify and count this check.</div>'
+                     : week.noFWH ? '<div class="dimtext">\u23F8 Withholding was paused this week \u2014 not used for calibration</div>'
                      : '<div class="dimtext">Counted in auto-calibration \u2713</div>')
         + '</div>';
     }
