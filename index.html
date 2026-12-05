@@ -1333,8 +1333,8 @@ function renderSchedule(){
 // ============ QUICK CALCULATOR ============
 // One pipeline, both directions — identical to the Pay tab's math, including the
 // calibration offset learned from verified checks (so it self-improves too).
-function qcNetFor(reg, ot, dt){
-  const s = state.settings;
+function qcNetFor(reg, ot, dt, over){
+  const s = { ...state.settings, ...(over||{}) };
   const hrs = reg+ot+dt;
   const gross = reg*s.baseRate + ot*s.otRate + dt*(s.sundayRate||s.baseRate*2);
   const c = calibration();
@@ -1353,7 +1353,8 @@ function updateQuickCalc(){
   const r = qcNetFor(reg, ot, dt);
   out.innerHTML =
     '<div>'+r.hrs+' hrs \u2192 Gross: <b>$'+money(r.gross)+'</b></div>'
-    + '<div style="margin-top:4px">Take-home: <b class="good" style="font-size:17px">$'+money(r.net)+'</b></div>';
+    + '<div style="margin-top:4px">Take-home: <b class="good" style="font-size:17px">$'+money(r.net)+'</b>'
+    + (state.settings.noFWH ? ' <span class="dimtext">\u00B7 \u23F8 withholding paused (normally \u2248$'+money(qcNetFor(reg, ot, dt, {noFWH:false}).net)+')</span>' : '')+'</div>';
 }
 let qcRevMode = 'net';
 function updateQuickRev(){
@@ -1386,7 +1387,10 @@ function updateQuickRev(){
     '<div>$'+money(target)+' '+(gross?'gross':'take-home')+' → <b class="good" style="font-size:17px">≈ '+h+' hrs</b>'
     + (ot>0 ? ' <span class="dimtext">(40 reg + '+ot+' OT)</span>' : '')+'</div>'
     + '<div style="margin-top:4px" class="dimtext">That week grosses $'+money(r.gross)+' and nets ≈$'+money(r.net)+gapNote+'. '
-    + (gross ? 'Gross is just hours × your rates — no tax guesswork.' : 'Uses your calibrated rates — sharpens with every verified check.')+'</div>';
+    + (gross ? 'Gross is just hours \u00D7 your rates \u2014 no tax guesswork.'
+       : (state.settings.noFWH
+          ? '<span class="warn">\u23F8 Solved with federal withholding paused.</span> With normal withholding this week would net \u2248$'+money(qcNetFor(reg, ot, 0, {noFWH:false}).net)+'.'
+          : 'Uses your calibrated rates \u2014 sharpens with every verified check.'))+'</div>';
 }
 
 // ============ RENDER: SETTINGS ============
