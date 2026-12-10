@@ -557,7 +557,11 @@
 <script>
 // ============ STATE & STORAGE ============
 const KEY = 'paytracker:v1';
-const DEFAULTS = { baseRate:49.15, otRate:73.725, sundayRate:98.30, otThreshold:40, dailyOtThreshold:8, duesPerHr:1.75, lplPerHr:0.07, savingsGoal:0, workSundays:false,
+// Rate history. The raise landed on the stub for week ending 12/5/2026 (base $50.15, OT 1.5x, Sunday 2x).
+// Every saved week carries its own rate snapshot, so earlier weeks keep the old numbers and stay exact.
+const RATES_OLD  = { baseRate:49.15, otRate:73.725, sundayRate:98.30 };
+const RAISE_2026 = { from:'2026-12-05', baseRate:50.15, otRate:75.225, sundayRate:100.30 };
+const DEFAULTS = { baseRate:50.15, otRate:75.225, sundayRate:100.30, otThreshold:40, dailyOtThreshold:8, duesPerHr:1.75, lplPerHr:0.07, savingsGoal:0, workSundays:false,
   // His schedule: what the clock entry already knows about a normal day. Break credit =
   // OT hours paid for working through it (coffee 15 min -> 0.5, lunch 30 min -> 1).
   schedule: { wk:{ start:'07:00', end:'15:00', breaks:[{label:'Coffee',credit:0.5},{label:'Lunch',credit:1},{label:'',credit:0}] },
@@ -574,6 +578,26 @@ try {
 } catch(e){}
 function save(){ try{ localStorage.setItem(KEY, JSON.stringify(state)); }catch(e){} }
 
+// ---- One-time: apply the 12/5/2026 raise to saved settings + weeks paid at the new rate ----
+// Only touches values still sitting at the old rate (a hand-edited rate is left alone).
+(function applyRaise(){
+  const near = (a,b)=> Math.abs((+a||0)-b) < 0.0005;
+  const bump = (r)=>{
+    let changed = false;
+    if (near(r.baseRate,  RATES_OLD.baseRate))  { r.baseRate  = RAISE_2026.baseRate;  changed = true; }
+    if (near(r.otRate,    RATES_OLD.otRate))    { r.otRate    = RAISE_2026.otRate;    changed = true; }
+    if (near(r.sundayRate,RATES_OLD.sundayRate)){ r.sundayRate= RAISE_2026.sundayRate;changed = true; }
+    return changed;
+  };
+  if (state.settings.raise2026) return;
+  let changed = bump(state.settings);
+  for (const [k,w] of Object.entries(state.weeks)){
+    if (k >= RAISE_2026.from && w && w.rates && bump(w.rates)) changed = true;
+  }
+  state.settings.raise2026 = true;
+  save();
+})();
+
 // ---- One-time preload of the three real stub weeks (verified checks) ----
 if (!state.seeded){
   const seed = [
@@ -587,7 +611,7 @@ if (!state.seeded){
       state.weeks[k] = {
         hours: hrs,
         notes: ['','From stub \u2014 daily split estimated','','','','',''],
-        rates: { ...DEFAULTS },
+        rates: { ...DEFAULTS, ...RATES_OLD }, // 2026 summer stubs were paid at the old rate
         actual: { net:n, gross:g }
       };
     }
